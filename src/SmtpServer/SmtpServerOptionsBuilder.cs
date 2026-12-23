@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace SmtpServer
@@ -47,7 +48,7 @@ namespace SmtpServer
         /// <param name="callback"></param>
         /// <returns></returns>
         /// <exception cref="ArgumentNullException"></exception>
-        public SmtpServerOptionsBuilder OnSessionCreatedAsync(Func<SessionEventArgs, Task> callback)
+        public SmtpServerOptionsBuilder OnSessionCreatedAsync(Func<SessionEventArgs, CancellationToken, Task> callback)
         {
             if (callback == null)
             {
@@ -65,7 +66,7 @@ namespace SmtpServer
         /// <param name="callback"></param>
         /// <returns></returns>
         /// <exception cref="ArgumentNullException"></exception>
-        public SmtpServerOptionsBuilder OnSessionCanceledAsync(Func<SessionEventArgs, Task> callback)
+        public SmtpServerOptionsBuilder OnSessionCanceledAsync(Func<SessionEventArgs, CancellationToken, Task> callback)
         {
             if (callback == null)
             {
@@ -84,7 +85,7 @@ namespace SmtpServer
         /// <param name="callback"></param>
         /// <returns></returns>
         /// <exception cref="ArgumentNullException"></exception>
-        public SmtpServerOptionsBuilder OnSessionCompletedAsync(Func<SessionEventArgs, Task> callback)
+        public SmtpServerOptionsBuilder OnSessionCompletedAsync(Func<SessionEventArgs, CancellationToken, Task> callback)
         {
             if (callback == null)
             {
@@ -102,7 +103,7 @@ namespace SmtpServer
         /// <param name="callback"></param>
         /// <returns></returns>
         /// <exception cref="ArgumentNullException"></exception>
-        public SmtpServerOptionsBuilder OnSessionFaultedAsync(Func<SessionFaultedEventArgs, Task> callback)
+        public SmtpServerOptionsBuilder OnSessionFaultedAsync(Func<SessionFaultedEventArgs, CancellationToken, Task> callback)
         {
             if (callback == null)
             {
@@ -382,22 +383,22 @@ namespace SmtpServer
             /// <summary>
             /// Async method called after session created
             /// </summary>
-            public Func<SessionEventArgs, Task> OnSessionCreatedAsync { get; set; }
+            public Func<SessionEventArgs, CancellationToken, Task> OnSessionCreatedAsync { get; set; }
 
             /// <summary>
             /// Async method called after session canceled
             /// </summary>
-            public Func<SessionEventArgs, Task> OnSessionCanceledAsync { get; set; }
+            public Func<SessionEventArgs, CancellationToken, Task> OnSessionCanceledAsync { get; set; }
 
             /// <summary>
             /// Async method called after session completed
             /// </summary>
-            public Func<SessionEventArgs, Task> OnSessionCompletedAsync { get; set; }
+            public Func<SessionEventArgs, CancellationToken, Task> OnSessionCompletedAsync { get; set; }
 
             /// <summary>
             /// Async method called after session faulted
             /// </summary>
-            public Func<SessionFaultedEventArgs, Task> OnSessionFaultedAsync { get; set; }
+            public Func<SessionFaultedEventArgs, CancellationToken, Task> OnSessionFaultedAsync { get; set; }
         }
 
         #endregion

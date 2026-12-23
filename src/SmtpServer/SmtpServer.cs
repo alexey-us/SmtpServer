@@ -78,7 +78,7 @@ namespace SmtpServer
 
             if (callback != null)
             {
-                await callback(args).ConfigureAwait(false);
+                await callback(args, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -94,7 +94,7 @@ namespace SmtpServer
 
             if (callback != null)
             {
-                await callback(args).ConfigureAwait(false);
+                await callback(args, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -110,7 +110,7 @@ namespace SmtpServer
 
             if (callback != null)
             {
-                await callback(args).ConfigureAwait(false);
+                await callback(args, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -126,7 +126,7 @@ namespace SmtpServer
 
             if (callback != null)
             {
-                await callback(args).ConfigureAwait(false);
+                await callback(args, cancellationToken).ConfigureAwait(false);
             }
         }
 

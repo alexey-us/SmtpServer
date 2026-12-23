@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace SmtpServer
@@ -69,21 +70,21 @@ namespace SmtpServer
         /// <summary>
         /// Called after session is created
         /// </summary>
-        Func<SessionEventArgs, Task> OnSessionCreatedAsync { get; }
+        Func<SessionEventArgs, CancellationToken, Task> OnSessionCreatedAsync { get; }
 
         /// <summary>
         /// Called after session is canceled
         /// </summary>
-        Func<SessionEventArgs, Task> OnSessionCanceledAsync { get; }
+        Func<SessionEventArgs, CancellationToken, Task> OnSessionCanceledAsync { get; }
 
         /// <summary>
         /// Called after session is faulted
         /// </summary>
-        Func<SessionFaultedEventArgs, Task> OnSessionFaultedAsync { get; }
+        Func<SessionFaultedEventArgs, CancellationToken, Task> OnSessionFaultedAsync { get; }
 
         /// <summary>
         /// Called after session is completed
         /// </summary>
-        Func<SessionEventArgs, Task> OnSessionCompletedAsync { get; set; }
+        Func<SessionEventArgs, CancellationToken, Task> OnSessionCompletedAsync { get; set; }
     }
 }

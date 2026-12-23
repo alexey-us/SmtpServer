@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Buffers;
+using System.IO;
 using System.IO.Pipelines;
 using System.Text;
 using System.Threading;
@@ -15,7 +16,7 @@ namespace SmtpServer.IO
         static readonly byte[] CRLF = { 13, 10 };
         static readonly byte[] DotBlock = { 13, 10, 46, 13, 10 };
         static readonly byte[] DotBlockStuffing = { 13, 10, 46, 46 };
-        const int DotBlockTailLength = 4;
+        const int DataChunkSize = 16 * 1024;
 
         /// <summary>
         /// Read from the reader until the sequence is found.
@@ -303,8 +304,9 @@ namespace SmtpServer.IO
         /// <param name="writer">The writer to stream the message content to.</param>
         /// <param name="maxMessageSizeOptions">Handling of MaxMessageSize.</param>
         /// <param name="cancellationToken">The cancellation token.</param>
+        /// <param name="onTerminated">Notifies the caller before the writer signals clean EOF.</param>
         /// <returns>The value that was read from the buffer.</returns>
-        internal static async ValueTask ReadDotBlockAsync(this PipeReader reader, PipeWriter writer, IMaxMessageSizeOptions maxMessageSizeOptions, CancellationToken cancellationToken = default)
+        internal static async ValueTask ReadDotBlockAsync(this PipeReader reader, PipeWriter writer, IMaxMessageSizeOptions maxMessageSizeOptions, CancellationToken cancellationToken = default, Action onTerminated = null)
         {
             if (reader == null)
             {
@@ -320,7 +322,8 @@ namespace SmtpServer.IO
 
             try
             {
-                await ReadDotBlockAsync(reader, writer, maxMessageSizeOptions, cancellationToken, DotBlockTailLength).ConfigureAwait(false);
+                await CopyDotBlockAsync(reader, writer, maxMessageSizeOptions, cancellationToken).ConfigureAwait(false);
+                onTerminated?.Invoke();
             }
             catch (Exception exception)
             {
@@ -333,55 +336,59 @@ namespace SmtpServer.IO
             }
         }
 
-        static async ValueTask ReadDotBlockAsync(PipeReader reader, PipeWriter writer, IMaxMessageSizeOptions maxMessageSizeOptions, CancellationToken cancellationToken, int tailLength)
+        static async ValueTask CopyDotBlockAsync(PipeReader reader, PipeWriter writer, IMaxMessageSizeOptions maxMessageSizeOptions, CancellationToken cancellationToken)
         {
             long consumedLength = 0;
+            var atStart = true;
 
             while (true)
             {
                 var read = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
                 var buffer = read.Buffer;
 
-                if (buffer.IsEmpty && read.IsCompleted)
+                // On failure DATA cannot be resumed as SMTP commands. Release this read even
+                // when parsing, flushing, or an explicit CancelPendingRead fails.
+                var consumed = buffer.End;
+                var examined = buffer.End;
+                try
                 {
-                    return;
-                }
+                    if (read.IsCanceled)
+                    {
+                        throw new OperationCanceledException(cancellationToken);
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
 
-                var head = buffer.GetPosition(0);
-                if (buffer.TryFind(DotBlock, ref head, out var tail))
+                    var (end, bodyLength, terminated, needsMore) = CopyDataChunk(buffer, writer, atStart);
+                    consumedLength += bodyLength;
+                    EnsureMessageSize(maxMessageSizeOptions, consumedLength);
+
+                    if (needsMore && read.IsCompleted)
+                    {
+                        throw new EndOfStreamException("SMTP DATA ended before its terminator.");
+                    }
+
+                    if (bodyLength > 0)
+                    {
+                        var flush = await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+                        if (flush.IsCanceled || flush.IsCompleted)
+                        {
+                            throw new OperationCanceledException("The SMTP DATA stream was interrupted.", cancellationToken);
+                        }
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    consumed = end;
+                    examined = needsMore ? buffer.End : end;
+                    if (terminated)
+                    {
+                        return;
+                    }
+                    atStart &= bodyLength == 0;
+                }
+                finally
                 {
-                    var body = buffer.Slice(buffer.Start, head);
-
-                    EnsureMessageSize(maxMessageSizeOptions, consumedLength + body.Length);
-
-                    await WriteUnstuffedAsync(writer, body, cancellationToken).ConfigureAwait(false);
-
-                    reader.AdvanceTo(tail);
-                    return;
+                    reader.AdvanceTo(consumed, examined);
                 }
-
-                if (read.IsCompleted)
-                {
-                    reader.AdvanceTo(buffer.End);
-                    return;
-                }
-
-                if (buffer.Length > tailLength)
-                {
-                    var safeLength = buffer.Length - tailLength;
-                    var safeBuffer = buffer.Slice(0, safeLength);
-
-                    EnsureMessageSize(maxMessageSizeOptions, consumedLength + safeBuffer.Length);
-
-                    await WriteUnstuffedAsync(writer, safeBuffer, cancellationToken).ConfigureAwait(false);
-
-                    consumedLength += safeBuffer.Length;
-
-                    reader.AdvanceTo(buffer.GetPosition(safeLength), buffer.End);
-                    continue;
-                }
-
-                reader.AdvanceTo(buffer.Start, buffer.End);
             }
         }
 
@@ -393,24 +400,76 @@ namespace SmtpServer.IO
             }
         }
 
-        static async ValueTask WriteUnstuffedAsync(PipeWriter writer, ReadOnlySequence<byte> buffer, CancellationToken cancellationToken)
+        static (SequencePosition End, long BodyLength, bool Terminated, bool NeedsMore) CopyDataChunk(ReadOnlySequence<byte> buffer, PipeWriter writer, bool atStart)
         {
-            var head = buffer.GetPosition(0);
-            var start = head;
-
-            while (buffer.TryFind(DotBlockStuffing, ref head, out var tail))
+            var scan = new SequenceReader<byte>(buffer);
+            var start = buffer.Start;
+            while (scan.Consumed < DataChunkSize && scan.TryPeek(out var value))
             {
-                var slice = buffer.Slice(start, buffer.GetPosition(3, head));
+                var probe = scan;
+                if (value == 13)
+                {
+                    probe.Advance(1);
+                    if (!probe.TryRead(out var lf))
+                    {
+                        break;
+                    }
+                    if (lf != 10)
+                    {
+                        scan.Advance(1);
+                        atStart = false;
+                        continue;
+                    }
+                }
+                else if (!(atStart && value == 46))
+                {
+                    scan.Advance(1);
+                    atStart = false;
+                    continue;
+                }
 
-                Write(writer, slice);
+                // Look past CRLF (or the start of the block) before committing any
+                // bytes of a potential terminator. The unresolved suffix is at most four bytes.
+                var dot = probe.Position;
+                if (!probe.TryRead(out var next))
+                {
+                    break;
+                }
+                if (next != 46)
+                {
+                    scan.Advance(2);
+                    atStart = false;
+                    continue;
+                }
 
-                start = tail;
-                head = tail;
+                var afterDot = probe;
+                if (!probe.TryRead(out var after))
+                {
+                    break;
+                }
+                if (after == 13)
+                {
+                    if (!probe.TryRead(out var lf))
+                    {
+                        break;
+                    }
+                    if (lf == 10)
+                    {
+                        // Preserve the DATA store contract: omit the CRLF immediately
+                        // preceding the terminating dot, as well as the dot line itself.
+                        Write(writer, buffer.Slice(start, scan.Position));
+                        return (probe.Position, scan.Consumed, true, false);
+                    }
+                }
+
+                Write(writer, buffer.Slice(start, dot));
+                start = afterDot.Position;
+                scan = afterDot;
+                atStart = false;
             }
 
-            Write(writer, buffer.Slice(start));
-
-            await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+            Write(writer, buffer.Slice(start, scan.Position));
+            return (scan.Position, scan.Consumed, false, scan.Consumed < DataChunkSize);
         }
 
         static void Write(PipeWriter writer, ReadOnlySequence<byte> buffer)
